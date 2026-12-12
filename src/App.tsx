@@ -526,14 +526,16 @@ export default function App() {
               'warn'
             );
           } else if (event === 'challenge_result') {
+            const count = Number(payload.drawCount ?? 4);
+            const cardWord = count === 1 ? 'card' : 'cards';
             if (payload.type === 'won') {
               sfx.playAction('wild', false);
-              showToast(`Bluff caught! ${payload.offenderName} drew 4 cards.`, 'win');
+              showToast(`Bluff caught! ${payload.offenderName} drew ${count} ${cardWord}.`, 'win');
             } else if (payload.type === 'lost') {
               sfx.playCatch();
-              showToast(`Legal play! ${payload.challengerName} drew ${payload.drawCount} cards.`, 'warn');
+              showToast(`Legal play! ${payload.challengerName} drew ${count} ${cardWord}.`, 'warn');
             } else if (payload.type === 'accepted') {
-              showToast(`${payload.challengerName} drew ${payload.drawCount} cards.`, 'info');
+              showToast(`${payload.challengerName} drew ${count} ${cardWord}.`, 'info');
             }
           } else if (event === 'error_toast') {
             sfx.playError();
@@ -1065,6 +1067,8 @@ export default function App() {
               }}
               onPassTurn={() => sendWs('pass_turn')}
               onChooseStartColor={(chosenColor) => sendWs('choose_start_color', { chosenColor })}
+              onChooseFlipColor={(chosenColor) => sendWs('choose_flip_color', { chosenColor })}
+              onChooseRouletteColor={(chosenColor) => sendWs('choose_roulette_color', { chosenColor })}
               onChallengeWild4={(action) => sendWs('challenge_wild4', { action })}
               onSwapHand={(targetPlayerId) => sendWs('swap_hand', { targetPlayerId })}
               onCallUno={() => {

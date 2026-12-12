@@ -40,9 +40,11 @@ export function createClassicDeck(): Card[] {
 
 /**
  * UNO Show 'Em No Mercy deck (168 cards):
- * - 0-9 (two of each 0-9 per color), Skip (2), Reverse (3), Draw 2 (2),
- *   Draw 4 colored (2), Skip Everyone (2), Discard All (3)
- * - Wilds: 8 Wild Reverse Draw 4, 4 Wild Draw 6, 4 Wild Draw 10, 8 Wild Color Roulette
+ * - 0-9 (two of each 0-9 per color = 80), Skip (3/color = 12), Reverse (3/color = 12),
+ *   Draw 2 (3/color = 12), Discard All (3/color = 12), Draw 4 colored (2/color = 8),
+ *   Skip Everyone (2/color = 8) => 144 colored cards
+ * - Wilds (24): 8 Wild Reverse Draw 4, 4 Wild Draw 6, 4 Wild Draw 10, 8 Wild Color Roulette
+ * - Total = 168 cards
  */
 export function createNoMercyDeck(): Card[] {
   const deck: Card[] = [];
@@ -56,13 +58,13 @@ export function createNoMercyDeck(): Card[] {
       deck.push({ id: nextId(), color, value: val });
     }
     for (let i = 0; i < 2; i++) {
-      deck.push({ id: nextId(), color, value: 'skip' });
       deck.push({ id: nextId(), color, value: 'skip_all' });
-      deck.push({ id: nextId(), color, value: 'draw2' });
       deck.push({ id: nextId(), color, value: 'draw4' });
     }
     for (let i = 0; i < 3; i++) {
+      deck.push({ id: nextId(), color, value: 'skip' });
       deck.push({ id: nextId(), color, value: 'reverse' });
+      deck.push({ id: nextId(), color, value: 'draw2' });
       deck.push({ id: nextId(), color, value: 'discard_all' });
     }
   }
@@ -180,36 +182,68 @@ export function shuffleDeck<T>(items: T[]): T[] {
 }
 
 /**
- * Official UNO card point values for round scoring (covers Classic, No Mercy, and Flip).
+ * Official Mattel UNO card point values per game mode:
+ * - Classic UNO (42003): 0–9 face, Skip/Reverse/Draw Two = 20, Wild/Wild+4 = 50
+ * - UNO No Mercy (HVW18): 0–9 face, Skip/Reverse/Draw 2/Draw 4/Discard All/Skip Everyone = 20, all Wilds = 50 (+250 Mercy KO bonus handled in room scoring)
+ * - UNO Flip! (GDR44): 1–9 face, Draw One = 10, Draw Five/Reverse/Skip/Flip = 20, Skip Everyone = 30, Wild = 40, Wild Draw Two = 50, Wild Draw Color = 60
  */
-export function getCardPoints(card: Card): number {
+export function getCardPoints(card: Card, mode: GameMode = 'classic'): number {
+  if (mode === 'flip') {
+    switch (card.value) {
+      case 'draw1':
+        return 10;
+      case 'draw5':
+      case 'reverse':
+      case 'skip':
+      case 'flip':
+        return 20;
+      case 'skip_all':
+        return 30;
+      case 'wild':
+        return 40;
+      case 'wild_draw2':
+        return 50;
+      case 'wild_draw_color':
+        return 60;
+      default:
+        return parseInt(card.value, 10) || 0;
+    }
+  }
+
+  if (mode === 'no_mercy') {
+    switch (card.value) {
+      case 'skip':
+      case 'reverse':
+      case 'draw2':
+      case 'draw4':
+      case 'discard_all':
+      case 'skip_all':
+        return 20;
+      case 'wild':
+      case 'wild_rev4':
+      case 'wild6':
+      case 'wild10':
+      case 'wild_roulette':
+        return 50;
+      default:
+        return parseInt(card.value, 10) || 0;
+    }
+  }
+
+  // Classic UNO
   switch (card.value) {
     case 'wild':
-    case 'wild_draw2':
     case 'wild4':
-    case 'wild_rev4':
-    case 'wild6':
-    case 'wild10':
-    case 'wild_roulette':
-    case 'wild_draw_color':
       return 50;
-    case 'draw1':
-      return 10;
     case 'skip':
     case 'reverse':
     case 'draw2':
-    case 'draw4':
-    case 'draw5':
-    case 'flip':
       return 20;
-    case 'skip_all':
-    case 'discard_all':
-      return 30;
     default:
       return parseInt(card.value, 10) || 0;
   }
 }
 
-export function sumHandPoints(hand: Card[]): number {
-  return hand.reduce((total, c) => total + getCardPoints(c), 0);
+export function sumHandPoints(hand: Card[], mode: GameMode = 'classic'): number {
+  return hand.reduce((total, c) => total + getCardPoints(c, mode), 0);
 }

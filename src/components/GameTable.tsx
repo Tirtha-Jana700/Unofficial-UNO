@@ -100,6 +100,8 @@ interface GameTableProps {
   onDrawCard: () => void;
   onPassTurn: () => void;
   onChooseStartColor: (color: ActiveColor) => void;
+  onChooseFlipColor: (color: ActiveColor) => void;
+  onChooseRouletteColor: (color: ActiveColor) => void;
   onChallengeWild4: (action: 'accept' | 'challenge') => void;
   onSwapHand: (targetPlayerId: string) => void;
   onCallUno: () => void;
@@ -129,6 +131,8 @@ export const GameTable: React.FC<GameTableProps> = ({
   onDrawCard,
   onPassTurn,
   onChooseStartColor,
+  onChooseFlipColor,
+  onChooseRouletteColor,
   onChallengeWild4,
   onSwapHand,
   onCallUno,
@@ -275,7 +279,7 @@ export const GameTable: React.FC<GameTableProps> = ({
 
   useEffect(() => {
     setStartWildMinimized(false);
-  }, [state.pendingStartWildPlayerId]);
+  }, [state.pendingStartWildPlayerId, state.pendingFlipWildPlayerId, state.pendingRoulettePlayerId]);
 
   useEffect(() => {
     setSwapMinimized(false);
@@ -493,15 +497,27 @@ export const GameTable: React.FC<GameTableProps> = ({
 
   const isPreGameCountdown = state.phase === 'playing' && preGameSecLeft > 0;
 
+  const isMyColorPrompt =
+    state.pendingStartWildPlayerId === state.myId ||
+    state.pendingFlipWildPlayerId === state.myId ||
+    state.pendingRoulettePlayerId === state.myId;
+
+  const hasAnyPrompt =
+    Boolean(state.pendingChallenge) ||
+    Boolean(state.pendingSwapPlayerId) ||
+    Boolean(state.pendingStartWildPlayerId) ||
+    Boolean(state.pendingFlipWildPlayerId) ||
+    Boolean(state.pendingRoulettePlayerId);
+
   const canDrawNow =
     !isPreGameCountdown &&
     !isAnimatingLock &&
     isMyTurn &&
-    !state.pendingChallenge &&
-    !state.pendingSwapPlayerId &&
-    !state.pendingStartWildPlayerId &&
+    !hasAnyPrompt &&
     !state.drawnPlayableCardId &&
     !(state.settings.houseRules.forcedPlay && state.playableCardIds.length > 0 && state.pendingDrawCount === 0);
+
+  const mustPlayDrawnInNoMercy = state.settings.gameMode === 'no_mercy' && Boolean(state.drawnPlayableCardId);
 
   const canPassNow =
     !isPreGameCountdown &&
@@ -509,9 +525,8 @@ export const GameTable: React.FC<GameTableProps> = ({
     !isSpectator &&
     !isEliminatedMe &&
     isMyTurn &&
-    !state.pendingChallenge &&
-    !state.pendingSwapPlayerId &&
-    !state.pendingStartWildPlayerId &&
+    !hasAnyPrompt &&
+    !mustPlayDrawnInNoMercy &&
     !(
       state.settings.houseRules.forcedPlay &&
       (Boolean(state.drawnPlayableCardId) || (state.playableCardIds.length > 0 && state.pendingDrawCount === 0))
@@ -529,7 +544,8 @@ export const GameTable: React.FC<GameTableProps> = ({
     if (!isPlayable && !isJumpIn) return;
 
     setAllCardsOpen(false);
-    if (card.color === 'wild') {
+    // In UNO No Mercy (2.6), on Wild Color Roulette the NEXT player chooses the color, not the caster!
+    if (card.color === 'wild' && card.value !== 'wild_roulette') {
       setPendingWildCard(card);
       return;
     }
@@ -677,15 +693,31 @@ export const GameTable: React.FC<GameTableProps> = ({
       return `Starting in ${preGameSecLeft}s · ${firstName} first`;
     }
     if (state.pendingChallenge) {
-      if (isChallenged) return `${state.pendingChallenge.offenderName} played Wild +4 — Make your choice`;
+      const cardName =
+        state.pendingChallenge.cardValue === 'wild_draw2'
+          ? 'Wild +2'
+          : state.pendingChallenge.cardValue === 'wild_draw_color'
+          ? 'Wild Draw Color'
+          : 'Wild +4';
+      if (isChallenged) return `${state.pendingChallenge.offenderName} played ${cardName} — Make your choice`;
       const targetName =
         state.players.find((p) => p.id === state.pendingChallenge!.challengerId)?.name ?? 'Player';
-      return `Waiting on ${targetName} to accept or challenge ${state.pendingChallenge.offenderName}'s +4`;
+      return `Waiting on ${targetName} to accept or challenge ${state.pendingChallenge.offenderName}'s ${cardName}`;
     }
     if (state.pendingStartWildPlayerId) {
       if (state.pendingStartWildPlayerId === state.myId) return 'Opening card is Wild — Choose starting color';
       const name = state.players.find((p) => p.id === state.pendingStartWildPlayerId)?.name ?? 'Player';
       return `${name} is choosing the starting color`;
+    }
+    if (state.pendingFlipWildPlayerId) {
+      if (state.pendingFlipWildPlayerId === state.myId) return 'Flipped card is Wild — Choose continuing color';
+      const name = state.players.find((p) => p.id === state.pendingFlipWildPlayerId)?.name ?? 'Player';
+      return `${name} is choosing the flipped Wild color`;
+    }
+    if (state.pendingRoulettePlayerId) {
+      if (state.pendingRoulettePlayerId === state.myId) return 'Color Roulette! Pick a color to draw until';
+      const name = state.players.find((p) => p.id === state.pendingRoulettePlayerId)?.name ?? 'Player';
+      return `${name} is picking a Roulette color`;
     }
     if (state.pendingSwapPlayerId) {
       if (state.pendingSwapPlayerId === state.myId) return 'You played 7 — Choose a player to swap hands with';
@@ -693,7 +725,7 @@ export const GameTable: React.FC<GameTableProps> = ({
       return `${name} is choosing a hand to swap`;
     }
     if (state.drawnPlayableCardId && isMyTurn) {
-      return state.settings.houseRules.forcedPlay
+      return state.settings.houseRules.forcedPlay || state.settings.gameMode === 'no_mercy'
         ? 'You drew a playable card — Play it now'
         : 'You drew a playable card — Play it or Keep & Pass';
     }
@@ -711,6 +743,8 @@ export const GameTable: React.FC<GameTableProps> = ({
     preGameSecLeft,
     state.pendingChallenge,
     state.pendingStartWildPlayerId,
+    state.pendingFlipWildPlayerId,
+    state.pendingRoulettePlayerId,
     state.pendingSwapPlayerId,
     state.drawnPlayableCardId,
     state.pendingDrawCount,
@@ -718,14 +752,30 @@ export const GameTable: React.FC<GameTableProps> = ({
     state.players,
     state.myId,
     state.settings.houseRules.forcedPlay,
+    state.settings.gameMode,
     isChallenged,
     isMyTurn,
     currentTurnPlayer?.id,
     currentTurnPlayer?.name,
   ]);
 
-  const drawPenalty = state.pendingDrawCount || 4;
-  const challengeFailPenalty = Math.max(6, drawPenalty + 2);
+  const challengeCardValue = state.pendingChallenge?.cardValue ?? 'wild4';
+  const isDrawColorChallenge = challengeCardValue === 'wild_draw_color';
+  const challengeCardTitle =
+    challengeCardValue === 'wild_draw2'
+      ? 'Wild Draw Two Challenge'
+      : challengeCardValue === 'wild_draw_color'
+      ? 'Wild Draw Color Challenge'
+      : 'Wild Draw Four Challenge';
+  const challengeShortName =
+    challengeCardValue === 'wild_draw2'
+      ? 'Wild +2'
+      : challengeCardValue === 'wild_draw_color'
+      ? 'Wild Draw Color'
+      : 'Wild +4';
+  const drawPenalty = challengeCardValue === 'wild_draw2' ? 2 : state.pendingDrawCount || 4;
+  const challengeWinPenalty = challengeCardValue === 'wild_draw2' ? 2 : 4;
+  const challengeFailPenalty = drawPenalty + 2;
   const swappablePlayers = state.players.filter((p) => p.id !== state.myId && !p.hasLeft && !p.eliminated);
 
   return (
@@ -1196,7 +1246,7 @@ export const GameTable: React.FC<GameTableProps> = ({
             <div className="flex items-center gap-2 text-xs font-semibold text-amber-200">
               <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
               <span>
-                {state.pendingChallenge!.offenderName} played Wild +4 (was{' '}
+                {state.pendingChallenge!.offenderName} played {challengeShortName} (was{' '}
                 {UNO_COLORS[state.pendingChallenge!.previousColor ?? 'red'].label})
               </span>
             </div>
@@ -1206,7 +1256,7 @@ export const GameTable: React.FC<GameTableProps> = ({
                 onClick={() => onChallengeWild4('accept')}
                 className="min-h-[34px] px-3 rounded-xl bg-white/12 hover:bg-white/20 text-xs font-semibold text-white transition"
               >
-                Accept (+{drawPenalty})
+                {isDrawColorChallenge ? 'Accept (Draw Color)' : `Accept (+${drawPenalty})`}
               </button>
               <button
                 type="button"
@@ -1226,9 +1276,15 @@ export const GameTable: React.FC<GameTableProps> = ({
           </div>
         )}
 
-        {state.pendingStartWildPlayerId === state.myId && startWildMinimized && (
+        {isMyColorPrompt && startWildMinimized && (
           <div className="w-full max-w-md mx-auto rounded-2xl border border-white/20 bg-[#141C27]/95 px-4 py-2 shadow-2xl flex items-center justify-between gap-3 z-30">
-            <span className="text-xs font-semibold text-white">Opening Wild — Pick the starting color</span>
+            <span className="text-xs font-semibold text-white">
+              {state.pendingRoulettePlayerId === state.myId
+                ? 'Wild Color Roulette — Pick a color to draw until'
+                : state.pendingFlipWildPlayerId === state.myId
+                ? 'Flipped Wild — Pick the continuing color'
+                : 'Opening Wild — Pick the starting color'}
+            </span>
             <button
               type="button"
               onClick={() => setStartWildMinimized(false)}
@@ -1418,9 +1474,7 @@ export const GameTable: React.FC<GameTableProps> = ({
                         !isAnimatingLock &&
                         !isPreGameCountdown &&
                         !playable &&
-                        !state.pendingChallenge &&
-                        !state.pendingSwapPlayerId &&
-                        !state.pendingStartWildPlayerId;
+                        !hasAnyPrompt;
 
                       return (
                         <div key={card.id} className="shrink-0 snap-start">
@@ -1522,9 +1576,7 @@ export const GameTable: React.FC<GameTableProps> = ({
                     !isAnimatingLock &&
                     !isPreGameCountdown &&
                     !playable &&
-                    !state.pendingChallenge &&
-                    !state.pendingSwapPlayerId &&
-                    !state.pendingStartWildPlayerId;
+                    !hasAnyPrompt;
                   return (
                     <div key={`all-${card.id}`} className="pt-2">
                       <UnoCard
@@ -1573,10 +1625,12 @@ export const GameTable: React.FC<GameTableProps> = ({
                   </div>
                   <div>
                     <h3 className="font-display text-2xl font-extrabold text-white leading-tight">
-                      Wild Draw Four Challenge
+                      {challengeCardTitle}
                     </h3>
                     <p className="text-xs text-slate-400">
-                      {state.pendingChallenge.offenderName} hit you with +{drawPenalty} · {secondsLeft}s left
+                      {isDrawColorChallenge
+                        ? `${state.pendingChallenge.offenderName} played Wild Draw Color · ${secondsLeft}s left`
+                        : `${state.pendingChallenge.offenderName} hit you with +${drawPenalty} · ${secondsLeft}s left`}
                     </p>
                   </div>
                 </div>
@@ -1603,7 +1657,7 @@ export const GameTable: React.FC<GameTableProps> = ({
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="rounded-2xl border border-white/10 bg-[#0C1219] p-3.5">
-                  <p className="text-[11px] text-slate-400">Color Before +4</p>
+                  <p className="text-[11px] text-slate-400">Color Before {challengeShortName}</p>
                   <div className="mt-1.5 flex items-center gap-2">
                     <span
                       className="w-4 h-4 rounded border border-white/80 shrink-0"
@@ -1633,7 +1687,10 @@ export const GameTable: React.FC<GameTableProps> = ({
                 <strong className="text-white">
                   {UNO_COLORS[state.pendingChallenge.previousColor ?? 'red'].label}
                 </strong>{' '}
-                card? If caught bluffing, they draw 4 and you play! If legal, you draw {challengeFailPenalty}.
+                card?{' '}
+                {isDrawColorChallenge
+                  ? `If guilty, they draw until ${UNO_COLORS[state.pendingChallenge.chosenColor ?? 'pink'].label} and you play! If legal, you draw until ${UNO_COLORS[state.pendingChallenge.chosenColor ?? 'pink'].label} + 2 extra.`
+                  : `If caught bluffing, they draw ${challengeWinPenalty} and you play! If legal, you draw ${challengeFailPenalty}.`}
               </p>
 
               <div className="space-y-2.5">
@@ -1644,7 +1701,9 @@ export const GameTable: React.FC<GameTableProps> = ({
                 >
                   <span className="text-sm font-bold">Challenge Bluff!</span>
                   <span className="text-xs text-white/85 font-mono-tabular">
-                    Win: They +4 · Lose: You +{challengeFailPenalty}
+                    {isDrawColorChallenge
+                      ? 'Win: They draw · Lose: Color +2'
+                      : `Win: They +${challengeWinPenalty} · Lose: You +${challengeFailPenalty}`}
                   </span>
                 </button>
 
@@ -1654,10 +1713,14 @@ export const GameTable: React.FC<GameTableProps> = ({
                   className="w-full min-h-[50px] px-4 rounded-2xl bg-white/10 hover:bg-white/16 border border-white/12 text-white transition active:scale-[0.98] flex items-center justify-between"
                 >
                   <span className="text-sm font-semibold">Accept Penalty</span>
-                  <span className="text-xs text-slate-300 font-mono-tabular">Draw +{drawPenalty} &amp; skip</span>
+                  <span className="text-xs text-slate-300 font-mono-tabular">
+                    {isDrawColorChallenge
+                      ? `Draw until ${UNO_COLORS[state.pendingChallenge.chosenColor ?? 'pink'].label} & skip`
+                      : `Draw +${drawPenalty} & skip`}
+                  </span>
                 </button>
 
-                {stackableWild4Card && (
+                {challengeCardValue === 'wild4' && stackableWild4Card && (
                   <button
                     type="button"
                     onClick={() => setPendingWildCard(stackableWild4Card)}
@@ -1728,23 +1791,29 @@ export const GameTable: React.FC<GameTableProps> = ({
         </div>
       )}
 
-      {(pendingWildCard || (!isPreGameCountdown && state.pendingStartWildPlayerId === state.myId && !startWildMinimized)) && (
+      {(pendingWildCard || (!isPreGameCountdown && isMyColorPrompt && !startWildMinimized)) && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
           <div className="w-full max-w-sm rounded-3xl border border-white/15 bg-[#121923] p-6 shadow-2xl space-y-5">
             <div className="flex items-start justify-between gap-2">
               <div className="space-y-0.5">
                 <h3 className="font-display text-2xl font-extrabold text-white">
-                  {state.pendingStartWildPlayerId === state.myId
+                  {state.pendingRoulettePlayerId === state.myId
+                    ? 'Wild Color Roulette!'
+                    : state.pendingFlipWildPlayerId === state.myId
+                    ? 'Flipped Wild — Pick Color'
+                    : state.pendingStartWildPlayerId === state.myId
                     ? 'Choose Starting Color'
                     : isDarkSide
                     ? 'Pick Dark Side Color'
                     : 'Pick Active Color'}
                 </h3>
                 <p className="text-xs text-slate-400">
-                  {pendingWildCard?.value === 'wild_roulette'
-                    ? 'Next player draws until matching this color'
+                  {state.pendingRoulettePlayerId === state.myId
+                    ? `Pick a color — you draw until it appears (Wilds don't count) · ${secondsLeft}s`
+                    : state.pendingFlipWildPlayerId === state.myId
+                    ? 'Top card after Flip is Wild — choose the continuing color'
                     : pendingWildCard?.value === 'wild_draw_color'
-                    ? 'Next player draws until pulling this Dark color'
+                    ? 'Next player draws until pulling this Dark color (or challenges)'
                     : 'Select the next color for the table'}
                 </p>
               </div>
@@ -1772,7 +1841,11 @@ export const GameTable: React.FC<GameTableProps> = ({
                     key={color}
                     type="button"
                     onClick={() => {
-                      if (state.pendingStartWildPlayerId === state.myId) {
+                      if (state.pendingRoulettePlayerId === state.myId) {
+                        onChooseRouletteColor(color);
+                      } else if (state.pendingFlipWildPlayerId === state.myId) {
+                        onChooseFlipColor(color);
+                      } else if (state.pendingStartWildPlayerId === state.myId) {
                         onChooseStartColor(color);
                       } else if (pendingWildCard) {
                         onPlayCard(pendingWildCard.id, color);
@@ -1885,7 +1958,10 @@ export const GameTable: React.FC<GameTableProps> = ({
               <p className="text-xs sm:text-sm text-slate-300">
                 {state.roundSummary.reason ? `${state.roundSummary.reason} ` : ''}
                 Earned <strong className="text-[#FDE047] font-mono-tabular">+{state.roundSummary.pointsEarned}</strong>{' '}
-                points.
+                points
+                {state.roundSummary.mercyBonusPoints
+                  ? ` (includes +${state.roundSummary.mercyBonusPoints} Mercy KO bonus!)`
+                  : '.'}
               </p>
             </div>
 
@@ -1904,6 +1980,8 @@ export const GameTable: React.FC<GameTableProps> = ({
                     {state.roundSummary.scores.map((row) => {
                       const out = Boolean(row.hasLeft || row.eliminated);
                       const isWinnerRow = Boolean(row.isWinner || row.playerId === state.roundSummary!.winnerId);
+                      const targetPts =
+                        state.roundSummary!.targetScore ?? (state.settings.gameMode === 'no_mercy' ? 1000 : 500);
                       return (
                         <tr
                           key={row.playerId}
@@ -1925,7 +2003,7 @@ export const GameTable: React.FC<GameTableProps> = ({
                               )}
                               {row.hasLeft && <span className="text-[10px] text-slate-400 shrink-0">(Left)</span>}
                               {row.eliminated && !row.hasLeft && (
-                                <span className="text-[10px] text-slate-400 shrink-0">(KO)</span>
+                                <span className="text-[10px] text-rose-300 shrink-0">(Mercy KO · +250)</span>
                               )}
                             </div>
                           </td>
@@ -1935,6 +2013,8 @@ export const GameTable: React.FC<GameTableProps> = ({
                           <td className="py-2.5 px-2.5 text-right font-mono-tabular font-semibold whitespace-nowrap">
                             {isWinnerRow ? (
                               <span className="text-[#4ADE80]">+{row.roundPoints}</span>
+                            ) : row.eliminated ? (
+                              <span className="text-slate-400">KO</span>
                             ) : (
                               <span className="text-amber-300" title="Official value of cards remaining in hand">
                                 {row.handPoints ?? row.roundPoints} pts
@@ -1943,7 +2023,7 @@ export const GameTable: React.FC<GameTableProps> = ({
                           </td>
                           <td className="py-2.5 px-4 text-right font-mono-tabular font-bold text-white whitespace-nowrap">
                             {row.totalScore}
-                            {state.settings.scoreMode === '500' ? ' / 500' : ''}
+                            {state.settings.scoreMode === '500' ? ` / ${targetPts}` : ''}
                           </td>
                         </tr>
                       );
@@ -1952,8 +2032,11 @@ export const GameTable: React.FC<GameTableProps> = ({
                 </table>
               </div>
               <p className="text-[11px] text-slate-400 text-center leading-relaxed">
-                Official UNO Scoring: Numbers 0–9 = Face Value · Action = 20 · Wild = 50 · Winner earns the sum of all
-                remaining hands.
+                {state.settings.gameMode === 'flip'
+                  ? 'Official UNO Flip Scoring: 1–9 = Face · Draw 1 = 10 · Draw 5/Rev/Skip/Flip = 20 · Skip All = 30 · Wild = 40 · Wild +2 = 50 · Wild Draw Color = 60'
+                  : state.settings.gameMode === 'no_mercy'
+                  ? 'Official No Mercy Scoring: 0–9 = Face · Action = 20 · Wild = 50 · Mercy KO Bonus = +250 each (Target: 1000 pts)'
+                  : 'Official Classic UNO Scoring: 0–9 = Face Value · Skip/Reverse/+2 = 20 · Wild/Wild +4 = 50 (Target: 500 pts)'}
               </p>
             </div>
 

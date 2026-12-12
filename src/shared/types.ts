@@ -123,10 +123,13 @@ export interface GameLogEntry {
   color?: ActiveColor;
 }
 
+export type ChallengeCardValue = 'wild4' | 'wild_draw2' | 'wild_draw_color';
+
 export interface PendingChallengePublic {
   challengerId: string;
   offenderId: string;
   offenderName: string;
+  cardValue: ChallengeCardValue;
   chosenColor: ActiveColor;
   previousColor: ActiveColor;
 }
@@ -135,6 +138,8 @@ export interface RoundSummary {
   winnerId: string;
   winnerName: string;
   pointsEarned: number;
+  mercyBonusPoints?: number;
+  targetScore: number;
   reason?: string;
   scores: Array<{
     playerId: string;
@@ -206,6 +211,8 @@ export interface ClientRoomState {
   pendingDrawCount: number;
   drawnPlayableCardId: string | null;
   pendingStartWildPlayerId: string | null;
+  pendingFlipWildPlayerId: string | null;
+  pendingRoulettePlayerId: string | null;
   pendingChallenge: PendingChallengePublic | null;
   pendingSwapPlayerId: string | null;
   roundNumber: number;

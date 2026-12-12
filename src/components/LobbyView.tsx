@@ -532,7 +532,7 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
                       : 'text-slate-300 hover:text-white'
                   } disabled:cursor-default`}
                 >
-                  Official 500 Pts
+                  {gameMode === 'no_mercy' ? 'Official 1000 Pts' : 'Official 500 Pts'}
                 </button>
               </div>
             </div>

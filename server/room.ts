@@ -13,6 +13,7 @@ import {
   sortUnoHand,
   type ActiveColor,
   type Card,
+  type ChallengeCardValue,
   type ClientRoomState,
   type FlipSide,
   type GameLogEntry,
@@ -76,6 +77,7 @@ interface InternalChallenge {
   challengerId: string;
   offenderId: string;
   offenderName: string;
+  cardValue: ChallengeCardValue;
   chosenColor: ActiveColor;
   previousColor: ActiveColor;
   offenderHadMatchingColor: boolean;
@@ -113,6 +115,7 @@ export class UnoRoom {
   private spectators: InternalPlayer[] = [];
   private drawPile: Card[] = [];
   private discardPile: Card[] = [];
+  private mercySetAsidePile: Card[] = [];
   private activeColor: ActiveColor | null = null;
   private direction: 1 | -1 = 1;
   private currentTurnIndex = 0;
@@ -126,6 +129,8 @@ export class UnoRoom {
   private pendingDrawCount = 0;
   private drawnPlayableCardId: string | null = null;
   private pendingStartWildPlayerId: string | null = null;
+  private pendingFlipWildPlayerId: string | null = null;
+  private pendingRoulettePlayerId: string | null = null;
   private pendingChallenge: InternalChallenge | null = null;
   private pendingSwapPlayerId: string | null = null;
   private roundNumber = 0;
@@ -292,7 +297,11 @@ export class UnoRoom {
     if (this.phase === 'playing' && !isPreGameCountdown && viewer && !viewer.isSpectator && !viewer.eliminated) {
       const isMyTurn = currentTurnPlayer?.id === viewer.id;
       const blockedByPrompt =
-        Boolean(this.pendingChallenge) || Boolean(this.pendingSwapPlayerId) || Boolean(this.pendingStartWildPlayerId);
+        Boolean(this.pendingChallenge) ||
+        Boolean(this.pendingSwapPlayerId) ||
+        Boolean(this.pendingStartWildPlayerId) ||
+        Boolean(this.pendingFlipWildPlayerId) ||
+        Boolean(this.pendingRoulettePlayerId);
 
       if (isMyTurn && !blockedByPrompt) {
         for (const card of viewer.hand) {
@@ -319,7 +328,7 @@ export class UnoRoom {
               this.pendingDrawCount,
               Boolean(this.pendingChallenge),
               Boolean(this.pendingSwapPlayerId),
-              Boolean(this.pendingStartWildPlayerId),
+              Boolean(this.pendingStartWildPlayerId || this.pendingFlipWildPlayerId || this.pendingRoulettePlayerId),
               this.settings.houseRules
             )
           ) {
@@ -328,6 +337,7 @@ export class UnoRoom {
         }
       } else if (
         this.pendingChallenge &&
+        this.pendingChallenge.cardValue === 'wild4' &&
         this.pendingChallenge.challengerId === viewer.id &&
         this.settings.houseRules.stacking
       ) {
@@ -366,11 +376,14 @@ export class UnoRoom {
       pendingDrawCount: this.pendingDrawCount,
       drawnPlayableCardId: currentTurnPlayer?.id === viewerId ? this.drawnPlayableCardId : null,
       pendingStartWildPlayerId: this.pendingStartWildPlayerId,
+      pendingFlipWildPlayerId: this.pendingFlipWildPlayerId,
+      pendingRoulettePlayerId: this.pendingRoulettePlayerId,
       pendingChallenge: this.pendingChallenge
         ? {
             challengerId: this.pendingChallenge.challengerId,
             offenderId: this.pendingChallenge.offenderId,
             offenderName: this.pendingChallenge.offenderName,
+            cardValue: this.pendingChallenge.cardValue,
             chosenColor: this.pendingChallenge.chosenColor,
             previousColor: this.pendingChallenge.previousColor,
           }
@@ -617,6 +630,14 @@ export class UnoRoom {
       this.pendingStartWildPlayerId = null;
       this.activeColor = this.activeColor ?? this.getSideColors()[0];
     }
+    if (this.pendingFlipWildPlayerId === playerId) {
+      this.pendingFlipWildPlayerId = null;
+      this.activeColor = this.activeColor ?? this.getSideColors()[0];
+    }
+    if (this.pendingRoulettePlayerId === playerId) {
+      this.pendingRoulettePlayerId = null;
+      this.activeColor = this.activeColor ?? this.getSideColors()[0];
+    }
 
     this.ensureHost();
 
@@ -773,6 +794,12 @@ export class UnoRoom {
         break;
       case 'choose_start_color':
         this.onChooseStartColor(member, payload.chosenColor as ActiveColor);
+        break;
+      case 'choose_flip_color':
+        this.onChooseFlipColor(member, payload.chosenColor as ActiveColor);
+        break;
+      case 'choose_roulette_color':
+        this.onChooseRouletteColor(member, payload.chosenColor as ActiveColor);
         break;
       case 'challenge_wild4':
         this.onChallengeWild4(member, payload.action === 'challenge' ? 'challenge' : 'accept');
@@ -938,6 +965,7 @@ export class UnoRoom {
     this.roundSummary = null;
     this.drawPile = shuffleDeck(createDeckForMode(this.settings.gameMode));
     this.discardPile = [];
+    this.mercySetAsidePile = [];
     this.direction = 1;
     // Randomly select who starts first each game/round
     const starterIndex = randomInt(0, this.players.length);
@@ -945,6 +973,8 @@ export class UnoRoom {
     this.pendingDrawCount = 0;
     this.drawnPlayableCardId = null;
     this.pendingStartWildPlayerId = null;
+    this.pendingFlipWildPlayerId = null;
+    this.pendingRoulettePlayerId = null;
     this.pendingChallenge = null;
     this.pendingSwapPlayerId = null;
 
@@ -997,11 +1027,27 @@ export class UnoRoom {
       this.drawPile = shuffleDeck([...this.drawPile, ...deferredDuplicates]);
     }
 
-    // Standard opening card rule: never start on heavy wild draw/special cards
-    const bannedStartValues = new Set(['wild4', 'wild_rev4', 'wild6', 'wild10', 'wild_roulette', 'wild_draw2', 'wild_draw_color']);
+    // Official very-first-card rules per Mattel sheets:
+    // - No Mercy (2.3 #4): If it is ANY action/wild card, ignore it and flip the next card until a number card (0-9) appears.
+    // - Classic (1.7): Wild Draw Four is returned to deck and another card turned up.
+    // - Flip (3.7): Wild Draw Two (and Flip) are returned to deck and another card turned up.
+    const isNumberCard = (c: Card) => c.color !== 'wild' && /^[0-9]$/.test(c.value);
+    const bannedStartValues = new Set([
+      'wild4',
+      'wild_rev4',
+      'wild6',
+      'wild10',
+      'wild_roulette',
+      'wild_draw2',
+      'wild_draw_color',
+      'flip',
+    ]);
     let firstCard = this.drawOneCard()!;
     let safety = 0;
-    while (bannedStartValues.has(firstCard.value) && safety < 30) {
+    while (
+      safety < 60 &&
+      (this.settings.gameMode === 'no_mercy' ? !isNumberCard(firstCard) : bannedStartValues.has(firstCard.value))
+    ) {
       this.drawPile.unshift(firstCard);
       this.drawPile = shuffleDeck(this.drawPile);
       firstCard = this.drawOneCard()!;
@@ -1041,9 +1087,6 @@ export class UnoRoom {
         this.addLog(`Random start: +${amt} hits ${starterPlayer.name}!`, firstCard.color);
         this.currentTurnIndex = getNextIndex(starterIndex, this.direction, this.players.length, 1, this.isSeatInactive);
       } else {
-        if (firstCard.value === 'flip' && this.settings.gameMode === 'flip') {
-          this.executeFlipTable('Opening Flip');
-        }
         this.addLog(`Random start: ${starterPlayer.name} goes first!`, this.activeColor ?? undefined);
       }
     }
@@ -1070,11 +1113,20 @@ export class UnoRoom {
   }
 
   private reshuffleDiscardIntoDraw(): void {
-    if (this.discardPile.length <= 1) return;
-    const top = this.discardPile.pop()!;
-    this.drawPile = shuffleDeck(this.discardPile);
-    this.discardPile = [top];
-    this.addLog('Draw pile empty — discard pile reshuffled.');
+    const hasDiscardToReuse = this.discardPile.length > 1;
+    const hasMercyCards = this.mercySetAsidePile.length > 0;
+    if (!hasDiscardToReuse && !hasMercyCards) return;
+
+    const top = this.discardPile.length > 0 ? this.discardPile.pop()! : null;
+    const pool = [...this.discardPile, ...this.mercySetAsidePile];
+    this.mercySetAsidePile = [];
+    this.drawPile = shuffleDeck(pool);
+    this.discardPile = top ? [top] : [];
+    this.addLog(
+      hasMercyCards
+        ? 'Draw pile empty — discard pile and knocked-out Mercy cards reshuffled.'
+        : 'Draw pile empty — discard pile reshuffled.'
+    );
   }
 
   private giveCards(player: InternalPlayer, count: number): Card[] {
@@ -1094,15 +1146,41 @@ export class UnoRoom {
   }
 
   /**
-   * UNO No Mercy rule: if a player reaches 25+ cards, they are eliminated (Mercy KO!).
-   * Returns 'round_over' if the round ended, 'eliminated' if blasted out mid-round, or 'none'.
+   * Draws cards one at a time until a card of `targetColor` appears (Wild cards do NOT count).
+   * Used by No Mercy Wild Color Roulette (2.6) and Flip Dark Side Wild Draw Color (3.6).
+   */
+  private drawUntilColor(player: InternalPlayer, targetColor: ActiveColor, maxCap = 30): Card[] {
+    const drawn: Card[] = [];
+    while (drawn.length < maxCap) {
+      const card = this.drawOneCard();
+      if (!card) break;
+      player.hand.push(card);
+      drawn.push(card);
+      if (this.settings.gameMode === 'no_mercy' && player.hand.length >= MERCY_LIMIT) {
+        break;
+      }
+      if (card.color === targetColor) {
+        break;
+      }
+    }
+    player.hand = sortUnoHand(player.hand);
+    if (player.hand.length > 1) {
+      player.calledUno = false;
+      player.vulnerableUno = false;
+    }
+    return drawn;
+  }
+
+  /**
+   * UNO No Mercy rule (2.4 #2): if a player reaches 25+ cards, they are eliminated (Mercy KO!).
+   * Their hand is set aside until the Draw pile runs out and has to be reshuffled.
    */
   private checkMercyElimination(player: InternalPlayer): 'round_over' | 'eliminated' | 'none' {
     if (this.settings.gameMode !== 'no_mercy' || player.eliminated || player.hasLeft) return 'none';
     if (player.hand.length < MERCY_LIMIT) return 'none';
 
     const koCards = player.hand.length;
-    this.drawPile = shuffleDeck([...this.drawPile, ...player.hand]);
+    this.mercySetAsidePile.push(...player.hand);
     player.hand = [];
     player.eliminated = true;
     player.calledUno = false;
@@ -1128,28 +1206,41 @@ export class UnoRoom {
   }
 
   /**
-   * UNO Flip! — flips every single card in every hand, draw pile, and discard pile between Light and Dark!
+   * Official UNO Flip! (3.6):
+   * 1) Flip over the Discard pile (the Flip card just played goes to the bottom)
+   * 2) Flip over the Draw pile
+   * 3) Flip every active player's hand
+   * If the new top card is an action card, nobody carries out its action.
+   * If the new top card is a Wild card, returns true so the player who played Flip chooses the color.
    */
-  private executeFlipTable(actorName: string): void {
+  private executeFlipTable(actorName: string): boolean {
     this.flipSide = this.flipSide === 'light' ? 'dark' : 'light';
     for (const p of this.players) {
       if (!p.hasLeft && !p.eliminated) {
         p.hand = sortUnoHand(p.hand.map(flipCardFace));
       }
     }
-    this.drawPile = this.drawPile.map(flipCardFace);
-    this.discardPile = this.discardPile.map(flipCardFace);
+    this.drawPile = this.drawPile.map(flipCardFace).reverse();
+    this.discardPile = this.discardPile.map(flipCardFace).reverse();
 
     const newTop = this.discardPile[this.discardPile.length - 1];
+    let needsWildColor = false;
     if (newTop && newTop.color !== 'wild') {
       this.activeColor = newTop.color;
     } else {
-      this.activeColor = this.getSideColors()[0];
+      this.activeColor = null;
+      needsWildColor = true;
     }
 
     const sideLabel = this.flipSide === 'dark' ? 'DARK SIDE' : 'LIGHT SIDE';
-    this.addLog(`${actorName} flipped the entire deck to the ${sideLabel}!`, this.activeColor ?? undefined);
+    this.addLog(
+      needsWildColor
+        ? `${actorName} flipped the entire deck to the ${sideLabel} — new top card is Wild!`
+        : `${actorName} flipped the entire deck to the ${sideLabel}!`,
+      this.activeColor ?? undefined
+    );
     this.broadcastEvent('flip_triggered', { side: this.flipSide, byName: actorName });
+    return needsWildColor;
   }
 
   private clearStaleUnoVulnerabilities(actingPlayerId: string): void {
@@ -1161,7 +1252,7 @@ export class UnoRoom {
   }
 
   private onChooseStartColor(member: InternalPlayer, chosenColor: ActiveColor): void {
-    if (this.phase !== 'playing' || (this.gameStartAt && Date.now() < this.gameStartAt) || this.isActionLocked()) return;
+    if (this.phase !== 'playing' || (this.gameStartAt && Date.now() < this.gameStartAt)) return;
     if (this.pendingStartWildPlayerId !== member.id) return;
     if (!isValidColorForSide(chosenColor, this.flipSide)) return;
 
@@ -1170,6 +1261,81 @@ export class UnoRoom {
     this.addLog(`${member.name} chose ${chosenColor.toUpperCase()} as the starting color.`, chosenColor);
     const animMs = this.emitActionEffect(member, 'wild', chosenColor, 'WILD COLOR', `${member.name} picked ${chosenColor.toUpperCase()}`, 850);
     this.startTurnTimer(animMs);
+    this.broadcastState();
+  }
+
+  private onChooseFlipColor(member: InternalPlayer, chosenColor: ActiveColor): void {
+    if (this.phase !== 'playing' || (this.gameStartAt && Date.now() < this.gameStartAt)) return;
+    if (this.pendingFlipWildPlayerId !== member.id) return;
+    if (!isValidColorForSide(chosenColor, this.flipSide)) return;
+
+    this.activeColor = chosenColor;
+    this.pendingFlipWildPlayerId = null;
+    const playerIdx = this.players.findIndex((p) => p.id === member.id);
+    this.addLog(`${member.name} chose ${chosenColor.toUpperCase()} for the flipped Wild card.`, chosenColor);
+    const animMs = this.emitActionEffect(
+      member,
+      'wild',
+      chosenColor,
+      'FLIP WILD!',
+      `${member.name} picked ${chosenColor.toUpperCase()}`,
+      880
+    );
+    this.currentTurnIndex = getNextIndex(
+      playerIdx >= 0 ? playerIdx : this.currentTurnIndex,
+      this.direction,
+      this.players.length,
+      1,
+      this.isSeatInactive
+    );
+    this.startTurnTimer(animMs);
+    this.broadcastState();
+  }
+
+  /**
+   * Official UNO No Mercy (2.6): On Wild Color Roulette, the targeted NEXT player chooses a color,
+   * then reveals cards one at a time until a card of that color appears (Wilds do not count),
+   * adds all revealed cards to their hand, and loses their turn.
+   */
+  private onChooseRouletteColor(member: InternalPlayer, chosenColor: ActiveColor): void {
+    if (this.phase !== 'playing' || (this.gameStartAt && Date.now() < this.gameStartAt)) return;
+    if (this.pendingRoulettePlayerId !== member.id) return;
+    if (!isValidColorForSide(chosenColor, this.flipSide)) return;
+
+    this.pendingRoulettePlayerId = null;
+    this.activeColor = chosenColor;
+    const victimIdx = this.players.findIndex((p) => p.id === member.id);
+    const prevCount = member.hand.length;
+    const drawn = this.drawUntilColor(member, chosenColor, 30);
+    const drawnCount = drawn.length;
+
+    this.addLog(
+      `Wild Color Roulette: ${member.name} chose ${chosenColor.toUpperCase()}, drew ${drawnCount} card${drawnCount === 1 ? '' : 's'} and lost their turn!`,
+      chosenColor
+    );
+    const actMs = this.emitActionEffect(
+      member,
+      'wild_roulette',
+      chosenColor,
+      'COLOR ROULETTE!',
+      `${member.name} picked ${chosenColor.toUpperCase()} (+${drawnCount})`,
+      1050
+    );
+    const drawMs = this.emitCardsDrawn(member, drawnCount, prevCount, 'roulette');
+    let nextTurnAnimMs = Math.max(actMs, drawMs);
+
+    const koStatus = this.checkMercyElimination(member);
+    if (koStatus === 'round_over') return;
+    if (koStatus === 'eliminated') nextTurnAnimMs = Math.max(nextTurnAnimMs, 1850);
+
+    this.currentTurnIndex = getNextIndex(
+      victimIdx >= 0 ? victimIdx : this.currentTurnIndex,
+      this.direction,
+      this.players.length,
+      1,
+      this.isSeatInactive
+    );
+    this.startTurnTimer(nextTurnAnimMs);
     this.broadcastState();
   }
 
@@ -1220,6 +1386,7 @@ export class UnoRoom {
           challengerId: nextPlayer.id,
           offenderId: member.id,
           offenderName: member.name,
+          cardValue: 'wild4',
           chosenColor,
           previousColor: prevColor,
           offenderHadMatchingColor: hadMatch,
@@ -1239,7 +1406,14 @@ export class UnoRoom {
       return;
     }
 
-    if (this.pendingStartWildPlayerId || this.pendingSwapPlayerId) return;
+    if (
+      this.pendingStartWildPlayerId ||
+      this.pendingFlipWildPlayerId ||
+      this.pendingRoulettePlayerId ||
+      this.pendingSwapPlayerId
+    ) {
+      return;
+    }
 
     const isTurn = playerIndex === this.currentTurnIndex;
     let isJumpInPlay = false;
@@ -1276,7 +1450,9 @@ export class UnoRoom {
       }
     }
 
-    if (card.color === 'wild' && !isValidColorForSide(chosenColor, this.flipSide)) {
+    // In UNO No Mercy (2.6), on Wild Color Roulette the NEXT player (victim) chooses the color, not the caster!
+    const casterChoosesWildColor = card.color === 'wild' && card.value !== 'wild_roulette';
+    if (casterChoosesWildColor && !isValidColorForSide(chosenColor, this.flipSide)) {
       this.sendTo(member.ws, 'error_toast', { message: 'Pick a color for your Wild card.' });
       return;
     }
@@ -1284,16 +1460,23 @@ export class UnoRoom {
     this.clearStaleUnoVulnerabilities(member.id);
 
     const previousColor = this.activeColor ?? this.getSideColors()[0];
-    const offenderHadMatchingColor =
-      card.value === 'wild4' ? handHasMatchingColor(member.hand, previousColor, card.id) : false;
+    const isChallengeableWild =
+      card.value === 'wild4' || card.value === 'wild_draw2' || card.value === 'wild_draw_color';
+    const offenderHadMatchingColor = isChallengeableWild
+      ? handHasMatchingColor(member.hand, previousColor, card.id)
+      : false;
 
     // Remove played card and place on discard pile
     member.hand.splice(cardIndex, 1);
     this.discardPile.push(card);
     this.drawnPlayableCardId = null;
 
-    const newColor: ActiveColor = card.color === 'wild' ? chosenColor! : card.color;
-    this.activeColor = newColor;
+    const newColor: ActiveColor = casterChoosesWildColor
+      ? chosenColor!
+      : card.color === 'wild'
+      ? previousColor
+      : card.color;
+    this.activeColor = card.value === 'wild_roulette' ? null : newColor;
 
     // No Mercy: Discard All removes EVERY other card of the same color from the player's hand at once!
     let extraDiscarded = 0;
@@ -1312,10 +1495,8 @@ export class UnoRoom {
 
     const prefix = isJumpInPlay ? `${member.name} JUMPED IN with` : `${member.name} played`;
     const discardNote = extraDiscarded > 0 ? ` (dumped ${extraDiscarded + 1} ${newColor} cards!)` : '';
-    this.addLog(
-      `${prefix} ${this.formatCardName(card)}${card.color === 'wild' ? ` (${newColor.toUpperCase()})` : ''}${discardNote}.`,
-      newColor
-    );
+    const colorNote = casterChoosesWildColor ? ` (${newColor.toUpperCase()})` : '';
+    this.addLog(`${prefix} ${this.formatCardName(card)}${colorNote}${discardNote}.`, newColor);
 
     this.broadcastEvent('card_played', {
       playerId: member.id,
@@ -1326,15 +1507,25 @@ export class UnoRoom {
 
     // Check for round win (0 cards left)
     if (member.hand.length === 0) {
-      const mag = getDrawCardMagnitude(card.value);
-      if (mag > 0) {
+      // Official Rules (1.9, 3.8, 4.2):
+      // - Classic & Flip: if final card is a Draw card (or Wild Draw Color), next player still draws & cards count in score.
+      // - No Mercy (2.8, 4.2): player who plays their final card wins immediately.
+      if (this.settings.gameMode !== 'no_mercy') {
         const victimIdx = getNextIndex(playerIndex, this.direction, this.players.length, 1, this.isSeatInactive);
         const victim = this.players[victimIdx];
         if (victim && victim.id !== member.id) {
           const prevC = victim.hand.length;
-          const totalMag = this.pendingDrawCount > 0 ? this.pendingDrawCount + mag : mag;
-          const drawn = this.giveCards(victim, totalMag);
-          this.emitCardsDrawn(victim, drawn.length, prevC, 'penalty');
+          if (card.value === 'wild_draw_color') {
+            const drawn = this.drawUntilColor(victim, newColor, 30);
+            this.emitCardsDrawn(victim, drawn.length, prevC, 'penalty');
+          } else {
+            const mag = getDrawCardMagnitude(card.value);
+            if (mag > 0) {
+              const totalMag = this.pendingDrawCount > 0 ? this.pendingDrawCount + mag : mag;
+              const drawn = this.giveCards(victim, totalMag);
+              this.emitCardsDrawn(victim, drawn.length, prevC, 'penalty');
+            }
+          }
         }
       }
       this.endRound(member);
@@ -1437,8 +1628,8 @@ export class UnoRoom {
         this.currentTurnIndex = getNextIndex(playerIndex, this.direction, this.players.length, 1, this.isSeatInactive);
       }
     } else if (card.value === 'flip' && this.settings.gameMode === 'flip') {
-      this.executeFlipTable(member.name);
-      const flippedColor = this.activeColor ?? newColor;
+      const needsFlipWildColor = this.executeFlipTable(member.name);
+      const flippedColor = this.activeColor ?? this.getSideColors()[0];
       nextTurnAnimMs = Math.max(
         nextTurnAnimMs,
         this.emitActionEffect(
@@ -1446,47 +1637,87 @@ export class UnoRoom {
           'flip',
           flippedColor,
           this.flipSide === 'dark' ? 'DARK SIDE!' : 'LIGHT SIDE!',
-          `${member.name} flipped the entire table`,
+          needsFlipWildColor ? `${member.name} picks Wild color` : `${member.name} flipped the entire table`,
           1150
         )
       );
-      this.currentTurnIndex = getNextIndex(playerIndex, this.direction, this.players.length, 1, this.isSeatInactive);
-    } else if (card.value === 'wild_roulette' || card.value === 'wild_draw_color') {
-      // Draw until drawing a card of the chosen color, then lose turn
+      if (needsFlipWildColor) {
+        this.pendingFlipWildPlayerId = member.id;
+        this.currentTurnIndex = playerIndex;
+      } else {
+        this.currentTurnIndex = getNextIndex(playerIndex, this.direction, this.players.length, 1, this.isSeatInactive);
+      }
+    } else if (card.value === 'wild_roulette') {
+      // Official UNO No Mercy (2.6): Next player chooses a color, then reveals until that color appears
       const victimIdx = getNextIndex(playerIndex, this.direction, this.players.length, 1, this.isSeatInactive);
       const victim = this.players[victimIdx];
-      const prevCount = victim.hand.length;
-      let drawnCount = 0;
-      const cap = this.settings.gameMode === 'no_mercy' ? 30 : 20;
-      while (drawnCount < cap) {
-        const drawn = this.giveCards(victim, 1)[0];
-        if (!drawn) break;
-        drawnCount++;
-        if (drawn.color === newColor) break;
-      }
-      const effectName = card.value === 'wild_roulette' ? 'Color Roulette' : 'Wild Draw Color';
+      this.currentTurnIndex = victimIdx;
+      this.pendingRoulettePlayerId = victim.id;
+      this.addLog(`Wild Color Roulette! ${victim.name} must pick a color and draw until it appears.`);
+      nextTurnAnimMs = Math.max(
+        nextTurnAnimMs,
+        this.emitActionEffect(
+          member,
+          'wild_roulette',
+          previousColor,
+          'COLOR ROULETTE!',
+          `${victim.name} picks a color!`,
+          1020
+        )
+      );
+    } else if (card.value === 'wild_draw_color') {
+      // Official UNO Flip! Dark Side (3.6): Next player may Accept (draw until chosen color) or Challenge!
+      const nextIdx = getNextIndex(playerIndex, this.direction, this.players.length, 1, this.isSeatInactive);
+      const nextPlayer = this.players[nextIdx];
+      this.pendingDrawCount = 0;
+      this.currentTurnIndex = nextIdx;
+      this.pendingChallenge = {
+        challengerId: nextPlayer.id,
+        offenderId: member.id,
+        offenderName: member.name,
+        cardValue: 'wild_draw_color',
+        chosenColor: newColor,
+        previousColor,
+        offenderHadMatchingColor,
+      };
       this.addLog(
-        `${effectName} (${newColor.toUpperCase()}) — ${victim.name} drew ${drawnCount} card${drawnCount === 1 ? '' : 's'} and lost their turn!`,
+        `${nextPlayer.name} may Accept (draw until ${newColor.toUpperCase()}) or Challenge ${member.name}!`,
         newColor
       );
-      const actMs = this.emitActionEffect(
-        member,
-        card.value,
-        newColor,
-        card.value === 'wild_roulette' ? 'COLOR ROULETTE!' : 'DRAW COLOR!',
-        `${victim.name} drew +${drawnCount} cards`,
-        1050
+      nextTurnAnimMs = Math.max(
+        nextTurnAnimMs,
+        this.emitActionEffect(
+          member,
+          'wild_draw_color',
+          newColor,
+          'DRAW COLOR!',
+          `${nextPlayer.name} decides`,
+          1020
+        )
       );
-      const drawMs = this.emitCardsDrawn(victim, drawnCount, prevCount, 'roulette');
-      nextTurnAnimMs = Math.max(nextTurnAnimMs, actMs, drawMs);
-      const koStatus = this.checkMercyElimination(victim);
-      if (koStatus === 'round_over') return;
-      if (koStatus === 'eliminated') nextTurnAnimMs = Math.max(nextTurnAnimMs, 1850);
-      this.currentTurnIndex = getNextIndex(victimIdx, this.direction, this.players.length, 1, this.isSeatInactive);
+    } else if (card.value === 'wild_draw2') {
+      // Official UNO Flip! Light Side (3.5): Next player may Accept (+2) or Challenge!
+      const nextIdx = getNextIndex(playerIndex, this.direction, this.players.length, 1, this.isSeatInactive);
+      const nextPlayer = this.players[nextIdx];
+      this.pendingDrawCount = 2;
+      this.currentTurnIndex = nextIdx;
+      this.pendingChallenge = {
+        challengerId: nextPlayer.id,
+        offenderId: member.id,
+        offenderName: member.name,
+        cardValue: 'wild_draw2',
+        chosenColor: newColor,
+        previousColor,
+        offenderHadMatchingColor,
+      };
+      this.addLog(`${nextPlayer.name} may Accept (+2) or Challenge ${member.name}!`, newColor);
+      nextTurnAnimMs = Math.max(
+        nextTurnAnimMs,
+        this.emitActionEffect(member, 'wild_draw2', newColor, 'WILD +2!', `${nextPlayer.name} decides`, 1020)
+      );
     } else if (
       card.value === 'draw1' ||
       card.value === 'draw2' ||
-      card.value === 'wild_draw2' ||
       card.value === 'draw4' ||
       card.value === 'draw5' ||
       card.value === 'wild_rev4' ||
@@ -1494,17 +1725,25 @@ export class UnoRoom {
       card.value === 'wild10'
     ) {
       const mag = getDrawCardMagnitude(card.value);
+      let targetIdx = getNextIndex(playerIndex, this.direction, this.players.length, 1, this.isSeatInactive);
       if (card.value === 'wild_rev4') {
         this.direction = this.direction === 1 ? -1 : 1;
-        this.addLog(`Wild Reverse +4 flipped direction!`, newColor);
+        if (activeCount === 2) {
+          // Official UNO No Mercy (2.6 & 2.9): In 2 players, Wild Reverse Draw 4 skips the other player
+          // and makes YOU draw 4 — unless you stack an equal-or-higher draw card to send it back!
+          targetIdx = playerIndex;
+          this.addLog(`Wild Reverse +4 in 2-player loops back to ${member.name}! (Stack to send it back!)`, newColor);
+        } else {
+          targetIdx = getNextIndex(playerIndex, this.direction, this.players.length, 1, this.isSeatInactive);
+          this.addLog(`Wild Reverse +4 flipped direction!`, newColor);
+        }
       }
-      const nextIdx = getNextIndex(playerIndex, this.direction, this.players.length, 1, this.isSeatInactive);
-      const nextPlayer = this.players[nextIdx];
+      const nextPlayer = this.players[targetIdx];
       const stackingActive = this.settings.gameMode === 'no_mercy' || this.settings.houseRules.stacking;
 
       if (stackingActive) {
         this.pendingDrawCount += mag;
-        this.currentTurnIndex = nextIdx;
+        this.currentTurnIndex = targetIdx;
         this.addLog(`Draw stack is now +${this.pendingDrawCount} for ${nextPlayer.name}!`, newColor);
         nextTurnAnimMs = Math.max(
           nextTurnAnimMs,
@@ -1513,7 +1752,7 @@ export class UnoRoom {
             card.value,
             newColor,
             card.value === 'wild_rev4' ? `REVERSE +${this.pendingDrawCount}!` : `STACK +${this.pendingDrawCount}!`,
-            `Aimed at ${nextPlayer.name}`,
+            targetIdx === playerIndex ? `Bounced back to ${nextPlayer.name}!` : `Aimed at ${nextPlayer.name}`,
             1020
           )
         );
@@ -1534,10 +1773,10 @@ export class UnoRoom {
         const koStatus = this.checkMercyElimination(nextPlayer);
         if (koStatus === 'round_over') return;
         if (koStatus === 'eliminated') nextTurnAnimMs = Math.max(nextTurnAnimMs, 1850);
-        this.currentTurnIndex = getNextIndex(nextIdx, this.direction, this.players.length, 1, this.isSeatInactive);
+        this.currentTurnIndex = getNextIndex(targetIdx, this.direction, this.players.length, 1, this.isSeatInactive);
       }
     } else if (card.value === 'wild4') {
-      // Classic Wild Draw Four with official Challenge
+      // Classic Wild Draw Four with official Challenge (1.6)
       const nextIdx = getNextIndex(playerIndex, this.direction, this.players.length, 1, this.isSeatInactive);
       const nextPlayer = this.players[nextIdx];
       this.pendingDrawCount = this.settings.houseRules.stacking ? this.pendingDrawCount + 4 : 4;
@@ -1546,6 +1785,7 @@ export class UnoRoom {
         challengerId: nextPlayer.id,
         offenderId: member.id,
         offenderName: member.name,
+        cardValue: 'wild4',
         chosenColor: newColor,
         previousColor,
         offenderHadMatchingColor,
@@ -1628,13 +1868,15 @@ export class UnoRoom {
   }
 
   private onChallengeWild4(member: InternalPlayer, action: 'accept' | 'challenge'): void {
-    if (this.phase !== 'playing' || !this.pendingChallenge || this.isActionLocked()) return;
+    if (this.phase !== 'playing' || !this.pendingChallenge) return;
     if (this.pendingChallenge.challengerId !== member.id) return;
 
     const challenge = this.pendingChallenge;
     const offender = this.players.find((p) => p.id === challenge.offenderId);
     const challengerIdx = this.players.findIndex((p) => p.id === member.id);
-    const drawAmount = this.pendingDrawCount || 4;
+    const isDrawColor = challenge.cardValue === 'wild_draw_color';
+    const baseDrawAmount =
+      challenge.cardValue === 'wild_draw2' ? 2 : this.pendingDrawCount || 4;
 
     this.pendingChallenge = null;
     this.pendingDrawCount = 0;
@@ -1642,40 +1884,67 @@ export class UnoRoom {
 
     if (action === 'accept') {
       const prevCount = member.hand.length;
-      const drawn = this.giveCards(member, drawAmount);
-      animMs = this.emitCardsDrawn(member, drawn.length, prevCount, 'penalty');
-      this.addLog(`${member.name} accepted and drew ${drawAmount} cards.`);
+      const drawn = isDrawColor
+        ? this.drawUntilColor(member, challenge.chosenColor, 30)
+        : this.giveCards(member, baseDrawAmount);
+      const count = drawn.length;
+      animMs = this.emitCardsDrawn(member, count, prevCount, isDrawColor ? 'roulette' : 'penalty');
+      this.addLog(
+        isDrawColor
+          ? `${member.name} accepted Wild Draw Color (${challenge.chosenColor.toUpperCase()}) and drew ${count} card${count === 1 ? '' : 's'}.`
+          : `${member.name} accepted and drew ${count} card${count === 1 ? '' : 's'}.`
+      );
       this.broadcastEvent('challenge_result', {
         type: 'accepted',
+        cardValue: challenge.cardValue,
         challengerName: member.name,
         offenderName: challenge.offenderName,
-        drawCount: drawAmount,
+        drawCount: count,
       });
       this.currentTurnIndex = getNextIndex(challengerIdx, this.direction, this.players.length, 1, this.isSeatInactive);
     } else {
       if (challenge.offenderHadMatchingColor && offender && !offender.hasLeft) {
         const prevCount = offender.hand.length;
-        const drawn = this.giveCards(offender, 4);
-        animMs = this.emitCardsDrawn(offender, drawn.length, prevCount, 'penalty');
-        this.addLog(`Challenge WON! ${offender.name} held ${challenge.previousColor.toUpperCase()} and drew 4 cards.`);
+        const drawn = isDrawColor
+          ? this.drawUntilColor(offender, challenge.chosenColor, 30)
+          : this.giveCards(offender, challenge.cardValue === 'wild_draw2' ? 2 : 4);
+        const count = drawn.length;
+        animMs = this.emitCardsDrawn(offender, count, prevCount, 'penalty');
+        this.addLog(
+          `Challenge WON! ${offender.name} held ${challenge.previousColor.toUpperCase()} and drew ${count} card${count === 1 ? '' : 's'}.`
+        );
         this.broadcastEvent('challenge_result', {
           type: 'won',
+          cardValue: challenge.cardValue,
           challengerName: member.name,
           offenderName: offender.name,
           previousColor: challenge.previousColor,
+          drawCount: count,
         });
         this.currentTurnIndex = challengerIdx;
       } else {
-        const penalty = Math.max(6, drawAmount + 2);
         const prevCount = member.hand.length;
-        const drawn = this.giveCards(member, penalty);
-        animMs = this.emitCardsDrawn(member, drawn.length, prevCount, 'penalty');
-        this.addLog(`Challenge FAILED! ${challenge.offenderName} played legally — ${member.name} drew ${penalty} cards.`);
+        let count = 0;
+        if (isDrawColor) {
+          // Official UNO Flip (3.6): Challenge fails -> draw until chosen color PLUS 2 extra cards
+          const colorCards = this.drawUntilColor(member, challenge.chosenColor, 30);
+          const extraTwo = this.giveCards(member, 2);
+          count = colorCards.length + extraTwo.length;
+        } else {
+          // Official Classic (1.6: 4+2=6) & Flip Light (3.5: 2+2=4)
+          const penalty = baseDrawAmount + 2;
+          count = this.giveCards(member, penalty).length;
+        }
+        animMs = this.emitCardsDrawn(member, count, prevCount, 'penalty');
+        this.addLog(
+          `Challenge FAILED! ${challenge.offenderName} played legally — ${member.name} drew ${count} cards.`
+        );
         this.broadcastEvent('challenge_result', {
           type: 'lost',
+          cardValue: challenge.cardValue,
           challengerName: member.name,
           offenderName: challenge.offenderName,
-          drawCount: penalty,
+          drawCount: count,
         });
         this.currentTurnIndex = getNextIndex(challengerIdx, this.direction, this.players.length, 1, this.isSeatInactive);
       }
@@ -1693,7 +1962,14 @@ export class UnoRoom {
       }
       return;
     }
-    if (this.pendingSwapPlayerId || this.pendingStartWildPlayerId) return;
+    if (
+      this.pendingSwapPlayerId ||
+      this.pendingStartWildPlayerId ||
+      this.pendingFlipWildPlayerId ||
+      this.pendingRoulettePlayerId
+    ) {
+      return;
+    }
 
     const currentPlayer = this.players[this.currentTurnIndex];
     if (!currentPlayer || currentPlayer.id !== member.id) return;
@@ -1840,13 +2116,25 @@ export class UnoRoom {
       this.sendTo(member.ws, 'error_toast', { message: 'Wait for your turn to pass.' });
       return;
     }
-    if (this.pendingChallenge || this.pendingStartWildPlayerId || this.pendingSwapPlayerId) {
+    if (
+      this.pendingChallenge ||
+      this.pendingStartWildPlayerId ||
+      this.pendingFlipWildPlayerId ||
+      this.pendingRoulettePlayerId ||
+      this.pendingSwapPlayerId
+    ) {
       this.sendTo(member.ws, 'error_toast', { message: 'Complete the active prompt first.' });
       return;
     }
 
-    // Case 1: Already drew a playable card — keep it and pass turn
+    // Case 1: Already drew a playable card — keep it and pass turn (unless Forced Play OR official No Mercy rule 2.5)
     if (this.drawnPlayableCardId) {
+      if (this.settings.gameMode === 'no_mercy') {
+        this.sendTo(member.ws, 'error_toast', {
+          message: 'No Mercy rule: you must play the playable card you drew!',
+        });
+        return;
+      }
       if (this.settings.houseRules.forcedPlay) {
         this.sendTo(member.ws, 'error_toast', { message: 'Forced Play is ON — you must play the drawn card!' });
         return;
@@ -1937,20 +2225,36 @@ export class UnoRoom {
     this.broadcastState();
   }
 
+  private getTargetScore(): number {
+    return this.settings.gameMode === 'no_mercy' ? 1000 : 500;
+  }
+
   private endRound(winner: InternalPlayer, reason?: string): void {
     this.clearTimers();
 
-    // Calculate each player's official remaining hand card-value points
+    // Calculate each player's official remaining hand card-value points using mode-specific Mattel values
     const handPointsByPlayer = new Map<string, number>();
-    let pointsEarned = 0;
+    let opponentHandPoints = 0;
+    let mercyKoCount = 0;
     for (const p of this.players) {
-      const hp = p.id === winner.id || p.hasLeft ? 0 : sumHandPoints(p.hand);
+      if (p.id !== winner.id && !p.hasLeft && p.eliminated) {
+        mercyKoCount++;
+      }
+      const hp =
+        p.id === winner.id || p.hasLeft || p.eliminated
+          ? 0
+          : sumHandPoints(p.hand, this.settings.gameMode);
       handPointsByPlayer.set(p.id, hp);
-      if (p.id !== winner.id && !p.hasLeft) {
-        pointsEarned += hp;
+      if (p.id !== winner.id && !p.hasLeft && !p.eliminated) {
+        opponentHandPoints += hp;
       }
     }
+    // Official UNO No Mercy (2.8): +250 bonus for each player knocked out by Mercy (ignoring their KO'd hand)
+    const mercyBonusPoints = this.settings.gameMode === 'no_mercy' ? mercyKoCount * 250 : 0;
+    const pointsEarned = opponentHandPoints + mercyBonusPoints;
     winner.score += pointsEarned;
+
+    const targetScore = this.getTargetScore();
 
     const scores = this.players
       .map((p) => {
@@ -1980,12 +2284,14 @@ export class UnoRoom {
       winnerId: winner.id,
       winnerName: winner.name,
       pointsEarned,
+      mercyBonusPoints: mercyBonusPoints > 0 ? mercyBonusPoints : undefined,
+      targetScore,
       reason,
       scores,
     };
 
     const activeHumansOrBots = this.players.filter((p) => !p.hasLeft).length;
-    const isMatchOver = this.settings.scoreMode === 'single' || winner.score >= 500 || activeHumansOrBots < 2;
+    const isMatchOver = this.settings.scoreMode === 'single' || winner.score >= targetScore || activeHumansOrBots < 2;
     if (isMatchOver) {
       this.phase = 'match_over';
       this.matchWinner = {
@@ -1996,7 +2302,9 @@ export class UnoRoom {
       this.addLog(`${winner.name} won the match with ${winner.score} points!`);
     } else {
       this.phase = 'round_over';
-      this.addLog(`${winner.name} won Round ${this.roundNumber} (+${pointsEarned} pts, total ${winner.score}/500).`);
+      this.addLog(
+        `${winner.name} won Round ${this.roundNumber} (+${pointsEarned} pts, total ${winner.score}/${targetScore}).`
+      );
     }
 
     this.broadcastState();
@@ -2015,15 +2323,18 @@ export class UnoRoom {
     const timeoutMs = this.settings.turnTimeSec * 1000 + safeDelay;
     this.turnDeadline = Date.now() + timeoutMs;
 
+    const hasBlockingPrompt =
+      Boolean(this.pendingStartWildPlayerId) ||
+      Boolean(this.pendingFlipWildPlayerId) ||
+      Boolean(this.pendingRoulettePlayerId) ||
+      Boolean(this.pendingChallenge) ||
+      Boolean(this.pendingSwapPlayerId) ||
+      Boolean(this.drawnPlayableCardId);
+
     if (actingPlayer.isBot) {
       const botDelay = Math.max(950, safeDelay + 420);
       this.botTimer = setTimeout(() => this.runBotMove(actingPlayer), botDelay);
-    } else if (
-      !this.pendingStartWildPlayerId &&
-      !this.pendingChallenge &&
-      !this.pendingSwapPlayerId &&
-      !this.drawnPlayableCardId
-    ) {
+    } else if (!hasBlockingPrompt) {
       // Automatic draw when a human player has zero playable cards (waits until previous animation completes)
       const topCard = this.discardPile[this.discardPile.length - 1] ?? null;
       const hasAnyPlayable = actingPlayer.hand.some((c) =>
@@ -2038,7 +2349,16 @@ export class UnoRoom {
         this.autoDrawTimer = setTimeout(() => {
           this.autoDrawTimer = null;
           if (this.phase !== 'playing') return;
-          if (this.pendingStartWildPlayerId || this.pendingChallenge || this.pendingSwapPlayerId || this.drawnPlayableCardId) return;
+          if (
+            this.pendingStartWildPlayerId ||
+            this.pendingFlipWildPlayerId ||
+            this.pendingRoulettePlayerId ||
+            this.pendingChallenge ||
+            this.pendingSwapPlayerId ||
+            this.drawnPlayableCardId
+          ) {
+            return;
+          }
           const current = this.players[this.currentTurnIndex];
           if (!current || current.id !== expectedTurnPlayerId) return;
           const liveTop = this.discardPile[this.discardPile.length - 1] ?? null;
@@ -2060,6 +2380,12 @@ export class UnoRoom {
   private getActingPlayer(): InternalPlayer | null {
     if (this.pendingStartWildPlayerId) {
       return this.players.find((p) => p.id === this.pendingStartWildPlayerId && !p.hasLeft && !p.eliminated) ?? null;
+    }
+    if (this.pendingFlipWildPlayerId) {
+      return this.players.find((p) => p.id === this.pendingFlipWildPlayerId && !p.hasLeft && !p.eliminated) ?? null;
+    }
+    if (this.pendingRoulettePlayerId) {
+      return this.players.find((p) => p.id === this.pendingRoulettePlayerId && !p.hasLeft && !p.eliminated) ?? null;
     }
     if (this.pendingChallenge) {
       return this.players.find((p) => p.id === this.pendingChallenge!.challengerId && !p.hasLeft && !p.eliminated) ?? null;
@@ -2085,6 +2411,16 @@ export class UnoRoom {
       return;
     }
 
+    if (this.pendingFlipWildPlayerId === acting.id) {
+      this.onChooseFlipColor(acting, sideColors[randomInt(0, sideColors.length)]);
+      return;
+    }
+
+    if (this.pendingRoulettePlayerId === acting.id) {
+      this.onChooseRouletteColor(acting, sideColors[randomInt(0, sideColors.length)]);
+      return;
+    }
+
     if (this.pendingChallenge?.challengerId === acting.id) {
       this.onChallengeWild4(acting, 'accept');
       return;
@@ -2097,7 +2433,7 @@ export class UnoRoom {
     }
 
     if (this.drawnPlayableCardId) {
-      if (this.settings.houseRules.forcedPlay) {
+      if (this.settings.houseRules.forcedPlay || this.settings.gameMode === 'no_mercy') {
         const card = acting.hand.find((c) => c.id === this.drawnPlayableCardId);
         if (card) {
           this.onPlayCard(acting, card.id, this.pickBestColor(acting.hand));
@@ -2149,6 +2485,17 @@ export class UnoRoom {
 
     if (this.pendingStartWildPlayerId === bot.id) {
       this.onChooseStartColor(bot, this.pickBestColor(bot.hand));
+      return;
+    }
+
+    if (this.pendingFlipWildPlayerId === bot.id) {
+      this.onChooseFlipColor(bot, this.pickBestColor(bot.hand));
+      return;
+    }
+
+    if (this.pendingRoulettePlayerId === bot.id) {
+      const sideColors = this.getSideColors();
+      this.onChooseRouletteColor(bot, sideColors[randomInt(0, sideColors.length)]);
       return;
     }
 
