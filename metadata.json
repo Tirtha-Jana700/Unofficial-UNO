@@ -1,0 +1,6 @@
+{
+  "name": "UNO Arena",
+  "description": "Online multiplayer UNO website with official rules, unique room codes, live voice chat, room text chat, emoji reactions, and global leaderboards.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

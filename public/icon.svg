@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#0B1117"/>
+  <g transform="translate(256 256)">
+    <rect x="-126" y="-110" width="136" height="204" rx="22" fill="#ECD407" stroke="#0B1117" stroke-width="10" transform="rotate(-24) translate(-28 24)"/>
+    <rect x="-104" y="-116" width="136" height="204" rx="22" fill="#379711" stroke="#0B1117" stroke-width="10" transform="rotate(-10) translate(-12 10)"/>
+    <rect x="-78" y="-120" width="136" height="204" rx="22" fill="#0956BF" stroke="#0B1117" stroke-width="10" transform="rotate(6) translate(6 0)"/>
+    <rect x="-50" y="-120" width="136" height="204" rx="22" fill="#D72600" stroke="#0B1117" stroke-width="10" transform="rotate(20) translate(24 -6)"/>
+    <ellipse cx="38" cy="-16" rx="46" ry="74" fill="none" stroke="#FFFFFF" stroke-width="14" transform="rotate(34 38 -16)"/>
+  </g>
+</svg>

@@ -1,0 +1,360 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Barlow Condensed", system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    font-family: var(--font-sans);
+    background-color: #0b1117;
+    color: #f8fafc;
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes floatReaction {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.75);
+  }
+  20% {
+    opacity: 1;
+    transform: translateY(-6px) scale(1.1);
+  }
+  80% {
+    opacity: 1;
+    transform: translateY(-28px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-44px) scale(0.9);
+  }
+}
+
+.animate-float-reaction {
+  animation: floatReaction 2.1s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes cardDropIn {
+  0% {
+    opacity: 0.4;
+    transform: translateY(-22px) scale(1.12) rotate(-6deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1) rotate(0deg);
+  }
+}
+
+.animate-card-drop {
+  animation: cardDropIn 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.discard-3d-stage {
+  perspective: 760px;
+  perspective-origin: 50% 42%;
+}
+
+.discard-3d-stack {
+  position: relative;
+  transform-style: preserve-3d;
+  transform: rotateX(12deg);
+}
+
+.discard-3d-card {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  will-change: transform, opacity;
+}
+
+@keyframes cardLand3D {
+  0% {
+    opacity: 0;
+    transform: translate3d(var(--land-from-x, 0px), -42px, 56px) rotateX(28deg) rotateZ(var(--land-from-rot, -10deg)) scale(1.12);
+  }
+  65% {
+    opacity: 1;
+    transform: translate3d(var(--land-x, 0px), calc(var(--land-y, 0px) + 2px), var(--land-z, 8px)) rotateX(0deg) rotateZ(var(--land-rot, 0deg)) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(var(--land-x, 0px), var(--land-y, 0px), var(--land-z, 8px)) rotateX(0deg) rotateZ(var(--land-rot, 0deg)) scale(1);
+  }
+}
+
+.animate-card-3d-land {
+  animation: cardLand3D 0.3s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes spinSlow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.animate-spin-cw {
+  animation: spinSlow 14s linear infinite;
+}
+
+.animate-spin-ccw {
+  animation: spinSlow 14s linear infinite reverse;
+}
+
+/* Flying card from draw deck to player's hand */
+@keyframes flyDrawCard {
+  0% {
+    opacity: 0.95;
+    transform: translate3d(0, 0, 0) scale(0.92) rotate(0deg);
+  }
+  45% {
+    opacity: 1;
+    transform: translate3d(calc(var(--fly-dx) * 0.5), calc(var(--fly-dy) * 0.5 - 38px), 0) scale(1.06) rotate(calc(var(--fly-rot) * 0.55));
+  }
+  88% {
+    opacity: 1;
+    transform: translate3d(var(--fly-dx), var(--fly-dy), 0) scale(0.76) rotate(var(--fly-rot));
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--fly-dx), var(--fly-dy), 0) scale(0.58) rotate(var(--fly-rot));
+  }
+}
+
+.animate-fly-draw-card {
+  will-change: transform, opacity;
+  animation: flyDrawCard 0.58s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Floating +N cards drawn callout badge */
+@keyframes drawCountPop {
+  0% {
+    opacity: 0;
+    transform: translate3d(-50%, 14px, 0) scale(0.7);
+  }
+  18% {
+    opacity: 1;
+    transform: translate3d(-50%, -4px, 0) scale(1.08);
+  }
+  78% {
+    opacity: 1;
+    transform: translate3d(-50%, -12px, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-50%, -24px, 0) scale(0.92);
+  }
+}
+
+.animate-draw-count-pop {
+  will-change: transform, opacity;
+  animation: drawCountPop var(--badge-dur, 1.2s) cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Action card center burst */
+@keyframes actionBurst {
+  0% {
+    opacity: 0;
+    transform: scale(0.45) rotate(-8deg);
+  }
+  20% {
+    opacity: 1;
+    transform: scale(1.1) rotate(2deg);
+  }
+  34% {
+    opacity: 1;
+    transform: scale(0.98) rotate(0deg);
+  }
+  80% {
+    opacity: 1;
+    transform: scale(1.02) rotate(0deg);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.22) translateY(-10px);
+  }
+}
+
+.animate-action-burst {
+  will-change: transform, opacity;
+  animation: actionBurst var(--action-dur, 1s) cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes shockwaveRing {
+  0% {
+    opacity: 0.95;
+    transform: scale(0.2);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.8);
+  }
+}
+
+.animate-shockwave {
+  will-change: transform, opacity;
+  animation: shockwaveRing 0.85s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes blastSpark {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1.2);
+  }
+  70% {
+    opacity: 0.95;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--spark-x), var(--spark-y), 0) scale(0.15) rotate(220deg);
+  }
+}
+
+.animate-blast-spark {
+  will-change: transform, opacity;
+  animation: blastSpark 0.95s cubic-bezier(0.12, 0.8, 0.25, 1) forwards;
+}
+
+@keyframes screenShake {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  12% { transform: translate3d(-8px, -5px, 0) rotate(-0.6deg); }
+  25% { transform: translate3d(8px, 6px, 0) rotate(0.6deg); }
+  38% { transform: translate3d(-7px, 4px, 0) rotate(-0.5deg); }
+  52% { transform: translate3d(6px, -4px, 0) rotate(0.4deg); }
+  68% { transform: translate3d(-4px, 2px, 0); }
+  84% { transform: translate3d(3px, -2px, 0); }
+}
+
+.animate-screen-shake {
+  animation: screenShake 0.52s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+@keyframes glassCrackIn {
+  0% {
+    opacity: 0;
+    transform: scale(0.86);
+  }
+  18% {
+    opacity: 1;
+    transform: scale(1.02);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.animate-glass-crack {
+  will-change: transform, opacity;
+  animation: glassCrackIn 0.32s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes counterPop {
+  0% {
+    transform: scale(1);
+  }
+  38% {
+    transform: scale(1.32);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.animate-counter-pop {
+  animation: counterPop 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes unoShoutBurst {
+  0% {
+    opacity: 0;
+    transform: scale(0.35) rotate(-14deg);
+  }
+  22% {
+    opacity: 1;
+    transform: scale(1.18) rotate(3deg);
+  }
+  38% {
+    opacity: 1;
+    transform: scale(0.98) rotate(-1deg);
+  }
+  82% {
+    opacity: 1;
+    transform: scale(1.04) rotate(0deg);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.3) translateY(-16px);
+  }
+}
+
+.animate-uno-shout {
+  will-change: transform, opacity;
+  animation: unoShoutBurst 1.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes victoryHalo {
+  0%, 100% {
+    transform: scale(1) rotate(0deg);
+    opacity: 0.7;
+  }
+  50% {
+    transform: scale(1.12) rotate(180deg);
+    opacity: 1;
+  }
+}
+
+.animate-victory-halo {
+  animation: victoryHalo 4.5s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-spin-cw,
+  .animate-spin-ccw,
+  .animate-card-drop,
+  .animate-card-3d-land,
+  .animate-float-reaction,
+  .animate-fly-draw-card,
+  .animate-draw-count-pop,
+  .animate-action-burst,
+  .animate-shockwave,
+  .animate-blast-spark,
+  .animate-screen-shake,
+  .animate-glass-crack,
+  .animate-counter-pop,
+  .animate-uno-shout,
+  .animate-victory-halo {
+    animation: none !important;
+  }
+}
+
+/* Subtle custom scrollbars for chat & log */
+.thin-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.thin-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.thin-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.22);
+  border-radius: 999px;
+}
